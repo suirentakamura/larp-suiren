@@ -228,6 +228,8 @@ pub(crate) mod flags {
     /// ForceEarlyDepthStencil (no `SFI0` bit).
     pub const EARLY_DEPTH: u64 = 1 << 3;
     pub const STENCIL_REF: u64 = 1 << 11;
+    /// Bound UAVs in a vertex or geometry program (SFI0 `UAVsAtEveryStage`).
+    pub const UAVS_EVERY_STAGE: u64 = 1 << 16;
     pub const TYPED_UAV_LOADS: u64 = 1 << 13;
     pub const WAVE_OPS: u64 = 1 << 19;
     pub const BARYCENTRICS: u64 = 1 << 22;
@@ -1031,6 +1033,13 @@ impl Shader {
                     });
                 }
                 uavs = Some(self.m.md_node(list));
+                // Bound unordered views outside the pixel and compute stages (a
+                // vertex or geometry program's root UAVs), as the validator
+                // collects them: without the flag dxil.dll refuses the program
+                // ("Flags must match usage").
+                if !self.pixel && self.threads.is_none() {
+                    self.flags |= flags::UAVS_EVERY_STAGE;
+                }
             }
             let mut samplers = None;
             if self.samplers > 0 {
@@ -1214,6 +1223,9 @@ impl Shader {
         dxil.extend(&bitcode);
 
         let mut features = 0u64;
+        if self.flags & flags::UAVS_EVERY_STAGE != 0 {
+            features |= 0x4;
+        }
         if self.flags & flags::DOUBLES != 0 {
             features |= 0x1;
         }
