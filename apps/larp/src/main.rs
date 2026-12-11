@@ -19,6 +19,8 @@ mod mods;
 mod nvprofile;
 mod pieces;
 mod run;
+#[cfg(feature = "scripting")]
+mod script_fields;
 mod shader;
 mod startup_report;
 mod subrender;

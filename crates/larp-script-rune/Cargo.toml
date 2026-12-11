@@ -1,0 +1,17 @@
+[package]
+name = "larp-script-rune"
+description = "The Rune language runtime for larp-script, and the process-wide script engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+larp-script.workspace = true
+larp-coop.workspace = true
+rune.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

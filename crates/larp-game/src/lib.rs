@@ -5,6 +5,7 @@
 pub mod hooks;
 pub mod mips;
 pub mod prompts;
+pub mod script_fields;
 pub mod settings;
 pub mod sgd5;
 pub mod subrender;

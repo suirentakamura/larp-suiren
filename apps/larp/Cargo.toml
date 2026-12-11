@@ -24,6 +24,7 @@ memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
 larp-tracy.workspace = true
+larp-script-rune = { workspace = true, optional = true }
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemInformation"] }
 
@@ -44,6 +45,10 @@ tracy = ["larp-tracy/tracy"]
 # NVIDIA's Aftermath on Windows (`larp-gpu` `aftermath.rs`, `LARP_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["larp-hle/aftermath"]
+
+# Fork-local scripting (`larp-script`, Rune): scripts in `<data>/scripts`,
+# one folder each with a `script.toml`. Off by default; see docs/scripting.md.
+scripting = ["dep:larp-script-rune"]
 
 [lints]
 workspace = true

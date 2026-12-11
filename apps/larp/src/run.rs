@@ -308,6 +308,18 @@ pub fn run(
     larp_hle::runtime::set_title_dll_loader(Box::new(move |file| {
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
+    // Fork-local scripting (`--features scripting`): scripts load from
+    // `<data>/scripts` and get a slice after each present.
+    #[cfg(feature = "scripting")]
+    {
+        // SAFETY: the title image stays mapped until after the title
+        // exits, and scripts tick only from the title's presents.
+        let fields = unsafe {
+            crate::script_fields::field_map(&hash, image.base(), image.info().size_of_image as usize)
+        };
+        larp_script_rune::start(&cfg.data_dir.join("scripts"), Some(fields));
+        larp_gpu::queue::on_present(larp_script_rune::tick);
+    }
     // Start only after setup succeeds, immediately before title code can run.
     // The guard joins its worker before the mapped image is released.
     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);

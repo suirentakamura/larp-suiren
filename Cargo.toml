@@ -21,6 +21,9 @@ larp-formats = { path = "crates/larp-formats" }
 larp-pipeline = { path = "crates/larp-pipeline" }
 larp-game = { path = "crates/larp-game" }
 larp-tracy = { path = "crates/larp-tracy" }
+larp-script = { path = "crates/larp-script" }
+larp-script-rune = { path = "crates/larp-script-rune" }
+larp-coop = { path = "crates/larp-coop" }
 
 # External crates
 anyhow = "1.0.104"
@@ -39,6 +42,11 @@ iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "d
 # SIMD-accelerated pure-Rust zlib/deflate (Zlib license, runtime AVX2/SSE4.2 dispatch).
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
+# The fork-local scripting layer (`larp-script*`): script manifests, and the
+# first runtime (Rune, MIT OR Apache-2.0, pure Rust; pinned: pre-1.0).
+serde = { version = "1.0.230", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
+rune = "=0.14.2"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
 # The `larp` binary's global allocator (MIT; Microsoft's mimalloc, built
