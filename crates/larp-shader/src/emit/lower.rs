@@ -17143,12 +17143,14 @@ impl<'a> Lower<'a> {
         };
         // Byte and 16-bit accesses: bits, and whether a load sign-extends.
         let narrow = match name {
-            "buffer_load_ubyte" | "buffer_store_byte" => Some((8, false)),
+            "buffer_load_ubyte" | "buffer_store_byte" | "buffer_store_byte_d16_hi" => Some((8, false)),
             "buffer_load_sbyte" => Some((8, true)),
-            "buffer_load_ushort" | "buffer_store_short" => Some((16, false)),
+            "buffer_load_ushort" | "buffer_store_short" | "buffer_store_short_d16_hi" => Some((16, false)),
             "buffer_load_sshort" => Some((16, true)),
             _ => None,
         };
+        // A byte or 16-bit store of its VGPR's high half.
+        let store_high = name.ends_with("_d16_hi");
         // d16: two 16-bit channels per VGPR, low half first.
         let d16 = name.starts_with("buffer_") && name.contains("_format_d16_");
         let plain = name.replace("_format_d16_", "_format_");
@@ -17371,7 +17373,11 @@ impl<'a> Lower<'a> {
                 return Ok(());
             }
             let d = data.as_ref().ok_or("buffer store data")?;
-            let v = self.vgprs(inst, d, 1)?[0];
+            let mut v = self.vgprs(inst, d, 1)?[0];
+            if store_high {
+                let k16 = self.s.m.i32(16);
+                v = self.s.m.bin(c, Bin::LShr, v, k16);
+            }
             let v = self.s.m.bin(c, Bin::And, v, ones);
             let all = self.s.m.i32(u32::MAX);
             let clear = self.s.m.bin(c, Bin::Shl, ones, shift);
