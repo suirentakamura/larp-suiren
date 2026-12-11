@@ -112,8 +112,16 @@ Done: manifest and permissions, scheduler, Rune runtime, startup wiring, `mem`
 Not done: any game fields (so nothing yet moves a real in-game player), a reload
 trigger, and a run on two machines or against the game.
 
-Tested here: `cargo test -p larp-script -p larp-script-rune -p larp-coop -p larp-game`
-(the net tests use real UDP on 127.0.0.1). The pure crates also `cargo check`
-for `x86_64-pc-windows-msvc`. **Not built or run:** the `larp` binary with
-`--features scripting` and the `larp-gpu` change (its crates need the Windows
-toolchain and headers), and nothing was run against the game or between two machines.
+Tested on Linux: `cargo test -p larp-script -p larp-script-rune -p larp-coop -p larp-game`
+(the net tests use real UDP on 127.0.0.1).
+
+The Windows-only crates build on Linux for `x86_64-pc-windows-gnu` with the MinGW-w64
+toolchain (`rustup target add x86_64-pc-windows-gnu`; the MSVC target does not work there).
+With that target, the `larp` binary compiles with and without `--features scripting`,
+links, and starts under Wine (`larp.exe --help`). Under Wine the `larp-gpu` queue tests
+(including the new present-hook test) and the `larp-hle` gameinput tests pass. Test
+executables need `WINEPATH=/usr/x86_64-w64-mingw32/bin` for the MinGW runtime DLLs and
+`RUSTFLAGS="-C link-arg=-luuid"` for `larp-gpu` (see CONTRIBUTING.md).
+
+**Not done:** scripts have not run inside the title (this needs the game files and a
+GPU), and nothing was run between two machines or two Wine instances.
