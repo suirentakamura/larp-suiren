@@ -1,0 +1,46 @@
+// Client half of the two-player demo: edit the address to the host's
+// (LAN or VPN address, port 7777; the host must be reachable, there is no relay).
+pub fn main() {
+    net::join("127.0.0.1:7777", "demo");
+    let t0 = larp::now_ms();
+    let sent_ready = false;
+    let welcomed = false;
+    let round = 0;
+    let announced = false;
+    let last_log = 0;
+    loop {
+        let now = larp::now_ms();
+        if net::status() == "connected" {
+            if !sent_ready {
+                sent_ready = net::emit("ready", ["player two"]);
+            }
+            let t = (now - t0) as f64 / 1000.0;
+            net::publish([larp::sin(t) * 3.0, larp::cos(t) * 3.0]);
+
+            while let Some((name, args)) = net::next_event() {
+                if name == "welcome" {
+                    welcomed = true;
+                    larp::log(`welcome from host, round ${args[0]}`);
+                }
+            }
+
+            if let Some(r) = net::state_get("round") {
+                if r != round {
+                    round = r;
+                    larp::log(`round ${round}`);
+                }
+            }
+
+            if welcomed && round > 0 && !announced {
+                if let Some(other) = net::remote() {
+                    announced = true;
+                    larp::log(`in the game: round ${round}, other player at ${other[0]}, ${other[1]}`);
+                }
+            }
+        } else if now - last_log >= 2000 {
+            last_log = now;
+            larp::log(`link ${net::status()}`);
+        }
+        yield 16;
+    }
+}

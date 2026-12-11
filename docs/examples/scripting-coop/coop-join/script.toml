@@ -1,0 +1,5 @@
+name = "coop-join"
+version = "0.1"
+api = 1
+entry = "main.rn"
+permissions = ["net"]

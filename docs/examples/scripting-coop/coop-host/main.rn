@@ -1,0 +1,42 @@
+// Host half of the two-player demo. Copy this folder to <data>/scripts/coop-host/
+// on one machine and ../coop-join/ to the other (edit its address).
+//
+// It uses only the link, not the game's memory: each player "walks" a circle,
+// and the other one sees it, interpolated. Replace publish()/remote() with real
+// position fields once `larp_game::script_fields` has verified ones.
+pub fn main() {
+    net::host(7777, "demo");
+    let t0 = larp::now_ms();
+    let round = 0;
+    let next_round = 0;
+    let last_log = 0;
+    loop {
+        let now = larp::now_ms();
+        if net::status() == "connected" {
+            let t = (now - t0) as f64 / 1000.0;
+            net::publish([larp::cos(t) * 5.0, larp::sin(t) * 5.0]);
+
+            while let Some((name, args)) = net::next_event() {
+                if name == "ready" {
+                    larp::log(`${args[0]} is ready`);
+                    net::emit("welcome", [round]);
+                }
+            }
+
+            // The host owns the mode's state: a round counter, every 5 s.
+            if now >= next_round {
+                round += 1;
+                net::state_set("round", round);
+                next_round = now + 5000;
+            }
+
+            if now - last_log >= 1000 {
+                last_log = now;
+                if let Some(r) = net::remote() {
+                    larp::log(`other player at ${r[0]}, ${r[1]} (rtt ${net::rtt_ms()} ms)`);
+                }
+            }
+        }
+        yield 16;
+    }
+}

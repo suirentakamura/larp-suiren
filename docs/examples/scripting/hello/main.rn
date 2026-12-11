@@ -1,0 +1,8 @@
+// Logs once a second. Copy this folder to <data>/scripts/hello/.
+pub fn main() {
+    larp::log("hello from a script");
+    loop {
+        let waited = yield 1000;
+        larp::log(`one second later (${waited} ms), host clock ${larp::now_ms()} ms`);
+    }
+}
