@@ -6520,8 +6520,25 @@ impl<'a> Lower<'a> {
             return Val::Missing("pull-model barycentrics");
         }
         // One element per interpolation mode (the console's own, if its
-        // signature declares one): DXIL allows two.
+        // signature declares one). DXIL allows two, one perspective and
+        // one linear: a second perspective (or linear) mode is refused,
+        // since its weights differ from the first's where the modes'
+        // sample points do (centroid weights stay inside the triangle,
+        // center ones need not), so reusing the declared element would
+        // be a silent wrong value, and declaring a second one fails
+        // validation ("There can only be up to two input attributes of
+        // SV_Barycentrics with different perspective interpolation mode").
         let bary = |e: &SigElement| e.kind == 28;
+        let clash = self.s.inputs.iter().any(|e| {
+            bary(e) && e.usage != 0 && e.interp != mode && linear_mode(e.interp) == linear_mode(mode)
+        });
+        if clash {
+            return Val::Missing(if linear_mode(mode) {
+                "barycentrics of two linear modes (SV_Barycentrics allows one)"
+            } else {
+                "barycentrics of two perspective modes (SV_Barycentrics allows one)"
+            });
+        }
         let id = match self
             .s
             .inputs
@@ -18561,6 +18578,11 @@ fn interp_mode(kind: Barycentric) -> Option<u8> {
     })
 }
 
+/// Whether DXIL interpolation mode `mode` is a linear (noperspective) one.
+fn linear_mode(mode: u8) -> bool {
+    matches!(mode, 4 | 5 | 7)
+}
+
 fn operand_has_reg(op: Operand, r: Reg) -> bool {
     match (op, r) {
         (Operand::Vector { reg, dwords }, Reg::V(v)) => {
@@ -19626,6 +19648,74 @@ mod int_image_load_tests {
         })
         .expect("lower");
         lowered.dxil
+    }
+
+    /// Lowers a pixel program of `words` (no resources, no inputs) whose
+    /// `SPI_PS_INPUT_ADDR` is `input_addr`, writing to one target.
+    fn lower_ps(words: &[u32], input_addr: u32) -> Result<super::Lowered, crate::ShaderError> {
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 8,
+            layout: Vec::new(),
+            used: Vec::new(),
+            io: StageIo::Ps {
+                inputs: Vec::new(),
+                input_addr,
+                db_shader_control: 0,
+                cb_shader_mask: 0xf,
+                patches: Vec::new(),
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st))
+            .expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: vec![super::SigElement {
+                name: "SV_Target".into(),
+                index: 0,
+                kind: 16,
+                comp: 9,
+                interp: 0,
+                row: Some(0),
+                col: 0,
+                cols: 4,
+                usage: 15,
+                half: false,
+            }],
+            prims: Vec::new(),
+            mesh_stride: 0,
+        })
+    }
+
+    /// Center and centroid perspective I/J both read as values: DXIL allows one
+    /// perspective `SV_Barycentrics` element, so the program is refused rather than
+    /// given two (which fails validation) or center weights for centroid ones.
+    /// Centroid alone still lowers, with one element.
+    #[test]
+    fn center_and_centroid_barycentrics_are_refused() {
+        // PERSP_CENTER: v0, v1; PERSP_CENTROID: v2, v3.
+        let addr = 1 << 1 | 1 << 2;
+        let exp = [0xF800_180F, 0x0404_0404, S_ENDPGM]; // exp mrt0 v4 x4 done vm
+        let add = |a: u16, b: u8| vop2(0x03, 4, b, 256 + a); // v_add_f32 v4, v<a>, v<b>
+        match lower_ps(&[add(0, 3), exp[0], exp[1], exp[2]], addr) {
+            Err(crate::ShaderError::Unsupported { what, .. }) => {
+                assert!(what.contains("two perspective modes"), "{what}")
+            }
+            Err(e) => panic!("{e:?}"),
+            Ok(_) => panic!("center and centroid barycentrics lowered"),
+        }
+        let lowered = lower_ps(&[add(2, 3), exp[0], exp[1], exp[2]], addr).expect("centroid alone");
+        assert!(!lowered.dxil.is_empty());
     }
 
     /// The integer constants of the emitted module (CONSTANTS_BLOCK `CST_CODE_INTEGER`
