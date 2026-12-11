@@ -4116,7 +4116,7 @@ cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
-RWByteAddressBuffer misses : register(u1);
+RWStructuredBuffer<uint> misses : register(u1);
 ByteAddressBuffer copies : register(t2);
 RWByteAddressBuffer arrayb : register(u2);
 bool before(uint2 a, uint2 b) { return a.y < b.y || (a.y == b.y && a.x < b.x); }
@@ -4152,7 +4152,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             d3.x &= 0x00FFFFFFu;
             d3.zw = uint2(0u, 0u);
             uint was;
-            misses.InterlockedAdd(0, 1u, was);
+            InterlockedAdd(misses[0], 1u, was);
         }
     }
     outb.Store4(64u * i, d0);
@@ -5405,6 +5405,39 @@ mod live_parts_tests {
             )
         };
         assert!(res.is_ok(), "COPY shader failed to compile: {res:?}");
+        let blob = code.expect("compiled DXBC blob");
+        // SAFETY: valid COM blob returned by D3DCompile.
+        assert!(unsafe { blob.GetBufferSize() } > 0);
+    }
+
+    /// Wine's builtin `d3dcompiler_47` has no `InterlockedAdd` method on `RWByteAddressBuffer`,
+    /// which turned host ray tracing off on Linux/Proton (the instance misses counter).
+    #[test]
+    fn instances_shader_counts_misses_through_a_structured_uav_and_compiles() {
+        use super::{D3DCompile, ID3DBlob, INSTANCES, PCSTR, s};
+
+        assert!(INSTANCES.contains("RWStructuredBuffer<uint> misses"));
+        assert!(!INSTANCES.contains("misses.InterlockedAdd"));
+
+        let mut code: Option<ID3DBlob> = None;
+        let mut errors: Option<ID3DBlob> = None;
+        // SAFETY: static source string and entry/target literals live for the call.
+        let res = unsafe {
+            D3DCompile(
+                INSTANCES.as_ptr().cast(),
+                INSTANCES.len(),
+                PCSTR::null(),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                Some(&mut errors),
+            )
+        };
+        assert!(res.is_ok(), "INSTANCES shader failed to compile: {res:?}");
         let blob = code.expect("compiled DXBC blob");
         // SAFETY: valid COM blob returned by D3DCompile.
         assert!(unsafe { blob.GetBufferSize() } > 0);
