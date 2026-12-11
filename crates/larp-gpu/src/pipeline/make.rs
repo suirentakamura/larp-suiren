@@ -2836,28 +2836,63 @@ fn say_drained() {
 const AMD_GLASS_PREPASS: &str = "cad3ecfdcdcf2a7d";
 
 /// Parses `LARP_LEAVE_OUT` hashes (with an optional `0x` prefix) and invalid entries.
+/// Entries are separated by commas or whitespace. `#` starts a comment to the end of its
+/// line. `@<file>` reads more entries from a file, which can itself name others, at most
+/// [`LEAVE_OUT_DEPTH`] deep. A file of hundreds of hashes (a whole effect's programs, say)
+/// is then one variable.
 fn parse_leave_out(value: Option<&str>) -> (Vec<String>, Vec<String>) {
     let mut hashes = Vec::new();
     let mut invalid = Vec::new();
-    for raw in value.unwrap_or_default().split(',') {
-        let token = raw.trim();
-        if token.is_empty() {
-            continue;
-        }
-        let hash = token
-            .strip_prefix("0x")
-            .or_else(|| token.strip_prefix("0X"))
-            .unwrap_or(token)
-            .to_ascii_lowercase();
-        if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            if !hashes.contains(&hash) {
-                hashes.push(hash);
+    leave_out_entries(
+        value.unwrap_or_default(),
+        &|path| std::fs::read_to_string(path).ok(),
+        0,
+        &mut hashes,
+        &mut invalid,
+    );
+    (hashes, invalid)
+}
+
+/// How deep `@<file>` lists of `LARP_LEAVE_OUT` may name further lists.
+const LEAVE_OUT_DEPTH: u32 = 4;
+
+/// Adds the entries of `text` ([`parse_leave_out`]) to `hashes` and `invalid`; `read` gives a
+/// list file's text, `depth` is how many lists deep `text` is.
+fn leave_out_entries(
+    text: &str,
+    read: &dyn Fn(&str) -> Option<String>,
+    depth: u32,
+    hashes: &mut Vec<String>,
+    invalid: &mut Vec<String>,
+) {
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default();
+        for token in line.split(|c: char| c == ',' || c.is_whitespace()) {
+            if token.is_empty() {
+                continue;
             }
-        } else {
-            invalid.push(token.to_owned());
+            if let Some(path) = token.strip_prefix('@') {
+                match read(path) {
+                    _ if depth >= LEAVE_OUT_DEPTH => invalid.push(format!("{token} (lists nested too deep)")),
+                    Some(inner) => leave_out_entries(&inner, read, depth + 1, hashes, invalid),
+                    None => invalid.push(format!("{token} (cannot be read)")),
+                }
+                continue;
+            }
+            let hash = token
+                .strip_prefix("0x")
+                .or_else(|| token.strip_prefix("0X"))
+                .unwrap_or(token)
+                .to_ascii_lowercase();
+            if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if !hashes.contains(&hash) {
+                    hashes.push(hash);
+                }
+            } else {
+                invalid.push(token.to_owned());
+            }
         }
     }
-    (hashes, invalid)
 }
 
 /// Shader hashes whose pipelines are skipped via `LARP_LEAVE_OUT=<hash>[,...]`.
@@ -4104,5 +4139,34 @@ mod leave_out_tests {
         assert_eq!(invalid, ["all", "not-a-hash", "0x", "1234"]);
         assert_eq!(parse_leave_out(None), (Vec::new(), Vec::new()));
         assert_eq!(parse_leave_out(Some(" , ")), (Vec::new(), Vec::new()));
+    }
+
+    /// Whitespace separates like a comma; `#` comments run to the end of their line;
+    /// `@<file>` reads a list, which may name lists, up to `LEAVE_OUT_DEPTH` deep; an
+    /// unreadable or too deep list is reported as invalid.
+    #[test]
+    fn reads_lists_comments_and_whitespace() {
+        let files = |path: &str| match path {
+            "rt.txt" => Some("# ray tracing\n02384a60fda6f2d0\n731a39171b568298 # heat haze\n@hot.txt\n".to_owned()),
+            "hot.txt" => Some("0xAAAAAAAAAAAAAAAA\tbbbbbbbbbbbbbbbb, 02384a60fda6f2d0".to_owned()),
+            "loop.txt" => Some("@loop.txt".to_owned()),
+            _ => None,
+        };
+        let mut hashes = Vec::new();
+        let mut invalid = Vec::new();
+        super::leave_out_entries("c10e7d95d8266d2a @rt.txt\n@gone.txt", &files, 0, &mut hashes, &mut invalid);
+        assert_eq!(hashes, [
+            "c10e7d95d8266d2a",
+            "02384a60fda6f2d0",
+            "731a39171b568298",
+            "aaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbb",
+        ]);
+        assert_eq!(invalid, ["@gone.txt (cannot be read)"]);
+
+        let (mut hashes, mut invalid) = (Vec::new(), Vec::new());
+        super::leave_out_entries("@loop.txt", &files, 0, &mut hashes, &mut invalid);
+        assert!(hashes.is_empty());
+        assert_eq!(invalid, ["@loop.txt (lists nested too deep)"]);
     }
 }
