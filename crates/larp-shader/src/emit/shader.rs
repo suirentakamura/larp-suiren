@@ -331,6 +331,10 @@ pub(crate) struct Shader {
     pub flags: u64,
     /// Every UAV heap handle is rasterizer ordered (`by_hash::ORDERED_VIEWS`).
     pub ordered_views: bool,
+    /// Typed buffer and image UAV heap handles are globally coherent
+    /// (`by_hash::Lowering::coherent_uavs`, for a compute program that passes
+    /// data between waves through them across a group barrier).
+    pub coherent_uavs: bool,
     /// A compute shader with this thread-group size.
     pub threads: Option<[u32; 3]>,
     /// The wave size a compute shader requires (`WaveSize`).
@@ -422,6 +426,7 @@ impl Shader {
             root_uavs: Vec::new(),
             flags: 0,
             ordered_views: false,
+            coherent_uavs: false,
             threads: None,
             wave_size: None,
             lds_dwords: 0,
@@ -793,14 +798,26 @@ impl Shader {
             218,
             &[index, s, n],
         );
-        // a UAV (bit 12) of a program of ordered views: rasterizer ordered (bit 13)
-        let props0 = if self.ordered_views && props.0 & 0x1000 != 0 {
-            self.flags |= flags::ROVS;
-            props.0 | 0x2000
-        } else {
-            props.0
-        };
+        let props0 = self.view_props(props.0);
         self.annotate(block, h, props0, props.1)
+    }
+
+    /// The first annotation word of a heap view of this program. A UAV (bit 12) of a
+    /// program of ordered views is rasterizer ordered (bit 13). A typed buffer or image UAV
+    /// (shapes 1-10) of a program of coherent views is globally coherent (bit 14): raw and
+    /// structured buffers (11, 12) are storage buffers, coherent as they are.
+    pub fn view_props(&mut self, props0: u32) -> u32 {
+        let mut p = props0;
+        if p & 0x1000 != 0 {
+            if self.ordered_views {
+                self.flags |= flags::ROVS;
+                p |= 0x2000;
+            }
+            if self.coherent_uavs && (1..=10).contains(&(p & 0xFF)) {
+                p |= 0x4000;
+            }
+        }
+        p
     }
 
     /// Stores, in `block`, the loop report's entry of the loop at console

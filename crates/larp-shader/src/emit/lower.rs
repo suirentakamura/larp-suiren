@@ -5008,6 +5008,23 @@ impl<'a> Lower<'a> {
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
+        // Waves of a group that pass data through typed buffer or image views across a
+        // barrier (`by_hash::Lowering::coherent_uavs`): RADV on vkd3d-proton's descriptor
+        // heap path otherwise lets a wave read another's write from a stale line after the
+        // barrier (the face network computed a wrong jaw).
+        s.coherent_uavs = super::by_hash::current_lowering().coherent_uavs
+            && x.native.stage == HwStage::Cs
+            && insts().any(|i| i.name() == "s_barrier")
+            && insts().any(|i| {
+                let n = i.name();
+                n.starts_with("image_store") || n.starts_with("buffer_store_format") || n.starts_with("tbuffer_store")
+            })
+            && insts().any(|i| {
+                let n = i.name();
+                (n.starts_with("image_load") && !n.contains("mip_pck"))
+                    || n.starts_with("buffer_load_format")
+                    || n.starts_with("tbuffer_load")
+            });
         let mut console_lanes = false;
         // LDS accesses get a group barrier each (a console wave split in two host waves)
         let mut split_lds = false;
@@ -12132,13 +12149,7 @@ impl<'a> Lower<'a> {
             218,
             &[index, s, n],
         );
-        // a UAV (bit 12) of a program of ordered views: rasterizer ordered (bit 13)
-        let props0 = if self.s.ordered_views && props.0 & 0x1000 != 0 {
-            self.s.flags |= flags::ROVS;
-            props.0 | 0x2000
-        } else {
-            props.0
-        };
+        let props0 = self.s.view_props(props.0);
         self.s.annotate(block, h, props0, props.1)
     }
 

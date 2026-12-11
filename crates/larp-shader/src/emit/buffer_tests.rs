@@ -417,6 +417,37 @@ mod gpu {
         }
     }
 
+    /// `Lowering::coherent_uavs`: a compute program that stores and loads a typed UAV and
+    /// waits at a group barrier gets the view globally coherent (annotation bit 14); without
+    /// the barrier, or with the switch off, it stays as it was.
+    #[test]
+    fn typed_uavs_across_a_barrier_are_globally_coherent_when_asked() {
+        use super::super::by_hash::{Lowering, enter_lowering};
+
+        for (coherent, barrier, want) in [(true, true, 0x500a), (false, true, 0x100a), (true, false, 0x100a)] {
+            let _lowering = enter_lowering(Lowering {
+                uint_buffer: Some((4, 480)),
+                coherent_uavs: coherent,
+                ..Lowering::default()
+            });
+            let mut body = vec![vop1(0x001, 5, 128)]; // element 0
+            let mut descriptor = s_load_dwordx4(12, 4);
+            descriptor[1] |= 480 * 4;
+            body.extend(descriptor);
+            body.extend(mubuf(0x07, 1, 5, 12, true, 0));
+            if barrier {
+                body.push(0xBF8A_0000); // s_barrier
+            }
+            body.extend(mubuf(0x00, 0, 5, 12, true, 0));
+            build_cs_with_table_entry(&body, false, Some((480, ResourceType::Uav)), |lowered| {
+                for (op, props, _) in &lowered.typed_buffer_accesses {
+                    assert_eq!(props[0], want, "{op}: coherent {coherent}, barrier {barrier}");
+                }
+                assert_eq!(lowered.typed_buffer_accesses.len(), 2);
+            });
+        }
+    }
+
     /// One GPU test at a time (several at once on WARP have hung or
     /// crashed the test process in cool_fox's runs).
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());

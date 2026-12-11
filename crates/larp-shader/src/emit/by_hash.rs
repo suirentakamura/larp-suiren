@@ -364,6 +364,71 @@ pub(super) struct Lowering {
     pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
+    /// [`coherent_uavs_for`]: a compute program that passes data between waves through
+    /// typed buffer or image views across a group barrier gets those views globally
+    /// coherent (`Shader::view_props`).
+    pub coherent_uavs: bool,
+}
+
+/// `LARP_COHERENT_UAVS`: which programs may get globally coherent typed UAVs
+/// ([`Lowering::coherent_uavs`]). `off` (the default) none; `on` every program; `only:<file>`
+/// the programs the file names; `except:<file>` all but those. A file lists 16-digit program
+/// hashes as the log prints them, with any separators. Anything else counts as `off`.
+///
+/// Why: on RADV with vkd3d-proton's descriptor heap path, image accesses lose their
+/// coherence, so after a group barrier a wave can read another wave's write from a stale
+/// line. vkd3d-proton compiles a program with coherent views under the legacy memory
+/// model, which keeps it. The title's face network (its Formula program) computed a
+/// wrong jaw and lip position without it.
+fn coherent_uavs_for(h: u64) -> bool {
+    static SETTING: std::sync::OnceLock<CoherentUavs> = std::sync::OnceLock::new();
+    SETTING
+        .get_or_init(|| {
+            let value = std::env::var("LARP_COHERENT_UAVS").unwrap_or_default();
+            parse_coherent_uavs(&value, |path| std::fs::read_to_string(path).ok())
+        })
+        .covers(h)
+}
+
+/// The parsed `LARP_COHERENT_UAVS` ([`coherent_uavs_for`]).
+#[derive(Debug, PartialEq, Eq)]
+enum CoherentUavs {
+    Off,
+    On,
+    Only(std::collections::HashSet<u64>),
+    Except(std::collections::HashSet<u64>),
+}
+
+impl CoherentUavs {
+    fn covers(&self, h: u64) -> bool {
+        match self {
+            CoherentUavs::Off => false,
+            CoherentUavs::On => true,
+            CoherentUavs::Only(hs) => hs.contains(&h),
+            CoherentUavs::Except(hs) => !hs.contains(&h),
+        }
+    }
+}
+
+/// `value` of `LARP_COHERENT_UAVS`; `read` gives a list file's text (None: unreadable, an
+/// empty list).
+fn parse_coherent_uavs(value: &str, read: impl Fn(&str) -> Option<String>) -> CoherentUavs {
+    let list = |path: &str| {
+        read(path)
+            .unwrap_or_default()
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .filter(|w| w.len() == 16)
+            .filter_map(|w| u64::from_str_radix(w, 16).ok())
+            .collect()
+    };
+    match value.trim() {
+        "on" | "1" => CoherentUavs::On,
+        v => match (v.strip_prefix("only:"), v.strip_prefix("except:")) {
+            (Some(p), _) => CoherentUavs::Only(list(p)),
+            (_, Some(p)) => CoherentUavs::Except(list(p)),
+            _ => CoherentUavs::Off,
+        },
+    }
 }
 
 /// The lowering details of the program in `c`.
@@ -403,6 +468,7 @@ fn lowering_of(h: u64) -> Lowering {
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
             .then_some((4, 480)),
+        coherent_uavs: coherent_uavs_for(h),
     }
 }
 
@@ -421,6 +487,7 @@ thread_local! {
             bounded_scalar_reads: false,
             rounded_points: false,
             uint_buffer: None,
+            coherent_uavs: false,
         }) };
 }
 
@@ -655,7 +722,7 @@ fn rules_digest_with_scoped(
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, rounded_points, uint_buffer,
+            bounded_scalar_reads, rounded_points, uint_buffer, coherent_uavs,
         } = l;
         push_tag!(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -684,6 +751,11 @@ fn rules_digest_with_scoped(
         // digests as a program on the other)
         if rounded_points {
             f.u64(10);
+        }
+        // (only when on, with its own marker: `LARP_COHERENT_UAVS` changes the digest of
+        // just the programs it covers)
+        if coherent_uavs {
+            f.u64(11);
         }
         any = true;
     }
@@ -801,6 +873,24 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LARP_COHERENT_UAVS` values: on, off, anything else off, and program lists by
+    /// file (16-digit hashes, any separators; an unreadable file is an empty list).
+    #[test]
+    fn coherent_uavs_setting_parses() {
+        let file = |p: &str| (p == "list.txt").then(|| "# face\n0123456789abcdef, FEDCBA9876543210 junk 12345\n".to_owned());
+        let (a, b) = (0x0123_4567_89ab_cdef_u64, 0xfedc_ba98_7654_3210_u64);
+        assert_eq!(parse_coherent_uavs("on", file), CoherentUavs::On);
+        assert_eq!(parse_coherent_uavs("1", file), CoherentUavs::On);
+        assert_eq!(parse_coherent_uavs("", file), CoherentUavs::Off);
+        assert_eq!(parse_coherent_uavs("off", file), CoherentUavs::Off);
+        assert_eq!(parse_coherent_uavs("yes please", file), CoherentUavs::Off);
+        let only = parse_coherent_uavs("only:list.txt", file);
+        assert!(only.covers(a) && only.covers(b) && !only.covers(1));
+        let except = parse_coherent_uavs("except:list.txt", file);
+        assert!(!except.covers(a) && !except.covers(b) && except.covers(1));
+        assert!(!parse_coherent_uavs("only:missing.txt", file).covers(a));
+    }
 
     /// Each program [`ROUNDED_POINT_SAMPLES`] names gets the move in its lowering details, and
     /// a program it does not name does not.
