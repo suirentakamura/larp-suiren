@@ -831,6 +831,40 @@ mod gpu {
         (0..=0xFFFF).step_by(257).chain(edges).collect()
     }
 
+    /// `buffer_store_byte`, `_short` and their `_d16_hi` forms (the VGPR's high
+    /// half) set only their own bits of the dword holding them, at every byte
+    /// offset within it.
+    #[test]
+    fn buffer_byte_and_short_stores_keep_the_rest_of_the_dword() {
+        const LOAD_DWORD: u8 = 0x0C;
+        // MUBUF `op vdata, vaddr, s[srsrc:srsrc+3], 0 offen`.
+        let offen = |op: u8, vdata: u8, vaddr: u8| {
+            let mut w = mubuf(op, vdata, vaddr, 8, false, 0);
+            w[0] |= 1 << 12;
+            w
+        };
+        // (op, width, high)
+        for (op, width, high) in [(0x18, 8, false), (0x19, 8, true), (0x1A, 16, false), (0x1B, 16, true)] {
+            // Dword 0 holds s0 (v1); s2 (v3) is stored over it at byte s1 (v2),
+            // then the dword is read back into v0 (v4 = s3 = 0).
+            let mut body = buffer_store_dword(1, 8, 0).to_vec();
+            body.extend(offen(op, 3, 2));
+            body.extend(offen(LOAD_DWORD, 0, 4));
+            let shader = build_valu_cs(&body);
+            let ats: &[u32] = if width == 16 { &[0, 1, 2] } else { &[0, 1, 2, 3] };
+            let cases: Vec<[u32; 4]> = ats
+                .iter()
+                .flat_map(|&at| [[0x8081_7F42, at, 0xA5C3_E1F0, 0], [0x1234_F00D, at, 0x00FF_00FF, 0]])
+                .collect();
+            run_cases(&shader, &cases, |backend, [w, at, x, _], got| {
+                let x = if high { x >> 16 } else { x };
+                let mask = (u32::MAX >> (32 - width)) << (8 * at);
+                let want = w & !mask | (x << (8 * at)) & mask;
+                assert_eq!(got, want, "{backend}: op {op:#x} of {x:#x} at byte {at} over {w:#010x}");
+            });
+        }
+    }
+
     /// A normalized format's ends load as exactly 1.0 and -1.0, the signed
     /// formats' two lowest codes both -1.0.
     #[test]
