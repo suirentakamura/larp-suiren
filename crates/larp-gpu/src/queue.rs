@@ -1129,12 +1129,23 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 
 /// What runs after each present, on the presenting thread, once the host's
 /// Present has returned (`larp-hle` gameinput: the time from a change of
-/// pad state to the presents after it).
-static ON_PRESENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+/// pad state to the presents after it). Hooks run in the order added.
+static ON_PRESENT: std::sync::RwLock<Vec<fn()>> = std::sync::RwLock::new(Vec::new());
 
-/// Sets what runs after each present.
+/// Adds what runs after each present. A hook must not add another from
+/// inside itself (the list is read-locked while the hooks run).
 pub fn on_present(hook: fn()) {
-    let _ = ON_PRESENT.set(hook);
+    let mut hooks = ON_PRESENT.write().unwrap_or_else(|e| e.into_inner());
+    if !hooks.contains(&hook) {
+        hooks.push(hook);
+    }
+}
+
+/// Runs every [`on_present`] hook, in the order added.
+fn run_on_present() {
+    for hook in ON_PRESENT.read().unwrap_or_else(|e| e.into_inner()).iter() {
+        hook();
+    }
 }
 
 /// Frames presented so far ([`FRAMES`]).
@@ -1286,9 +1297,7 @@ extern "system" fn present(
     // Diagnostics: the pass recorder's frame, triggers and saves.
     #[cfg(feature = "diagnostics")]
     crate::passrec::presented(frame);
-    if let Some(hook) = ON_PRESENT.get() {
-        hook();
-    }
+    run_on_present();
     // The profiler's frame: from present to present.
     larp_tracy::frame_mark();
     S_OK
@@ -1944,5 +1953,26 @@ mod tests {
         let asked = Instant::now();
         assert_eq!(suspend(std::ptr::null_mut()), S_OK);
         assert!(asked.elapsed() < Duration::from_secs(2));
+    }
+
+    static HITS_A: AtomicU64 = AtomicU64::new(0);
+    static HITS_B: AtomicU64 = AtomicU64::new(0);
+    fn hit_a() {
+        HITS_A.fetch_add(1, Ordering::Relaxed);
+    }
+    fn hit_b() {
+        HITS_B.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Several present hooks all run, each once per present, and adding
+    /// the same hook twice does not run it twice.
+    #[test]
+    fn present_hooks_all_run_once() {
+        on_present(hit_a);
+        on_present(hit_b);
+        on_present(hit_a);
+        run_on_present();
+        assert_eq!(HITS_A.load(Ordering::Relaxed), 1);
+        assert_eq!(HITS_B.load(Ordering::Relaxed), 1);
     }
 }
